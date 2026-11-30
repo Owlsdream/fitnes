@@ -40,12 +40,18 @@ async def show_program(callback: CallbackQuery) -> None:
     pending = [s for s in sched if s["status"] == "pending"]
     goals = await db.get_goals(program["id"])
     block = await db.latest_plan(user_id, "block")
+    maxes = {m["exercise"]: m for m in await db.get_exercise_maxes(user_id)}
 
     lines = [f"📋 {program['name']}",
              f"✅ Пройдено: {len(done)} · 🔜 Осталось: {len(pending)}"]
     if goals:
         lines.append("🎯 " + ", ".join(
             f"{g['exercise']} {g['start_weight']:g}→{g['target_weight']:g} кг" for g in goals))
+    main_max = [f"{name}: 1ПМ ≈ {maxes[name]['e1rm']:.1f}"
+                for name in ("Приседания со штангой", "Жим лёжа", "Становая тяга")
+                if maxes.get(name, {}).get("e1rm")]
+    if main_max:
+        lines.append("🏆 " + " · ".join(main_max))
     if block:
         lines.append("\n" + block["markdown_text"])
     if pending:
