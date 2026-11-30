@@ -603,6 +603,15 @@ async def get_exercise_maxes(user_id: int) -> list[dict[str, Any]]:
         return [dict(r) for r in await cur.fetchall()]
 
 
+async def find_exercise(name: str) -> Optional[dict[str, Any]]:
+    """Ищет упражнение в справочнике по точному названию (для импорта)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM exercises WHERE name=?", (name,))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
 # ---------- Цели программы на 2 месяца ----------
 async def save_goals(program_id: int, goals: list[dict[str, Any]]) -> None:
     async with aiosqlite.connect(DB_PATH) as db:

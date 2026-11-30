@@ -124,9 +124,11 @@ async def parse_program_text(text: str) -> Optional[dict]:
     if not AI_API_KEY:
         return None
     prompt = ("Разбери тренировочную программу и верни JSON: "
-              '{"name": str, "days": [{"name": str, "exercises": '
-              '[{"name": str, "sets": int, "reps": int, "rest": int, "confidence": 0..1}]}]}. '
-              "Сопоставь названия с распространёнными упражнениями, confidence — уверенность.\n\n"
+              '{"name": str, "days": [{"name": str, "focus": str, "exercises": '
+              '[{"name": str, "sets": int, "reps_min": int, "reps_max": int, "rest": int, '
+              '"target_weight": float|null, "confidence": 0..1}]}]}. '
+              "Сопоставь названия с распространёнными упражнениями, confidence — уверенность. "
+              "Если в тексте указан рабочий вес — перенеси его в target_weight (кг), иначе null.\n\n"
               + text[:4000])
     try:
         from openai import AsyncOpenAI

@@ -136,7 +136,11 @@ async def handle_import(message: Message, state: FSMContext) -> None:
         for e in day["exercises"]:
             conf = e.get("confidence", 1.0)
             flag = "" if conf >= 0.7 else f" ⚠️ (low confidence {conf:.1f})"
-            text += f"  • {e['name']}: {e['sets']}x{e['reps']}{flag}\n"
+            reps_min = e.get("reps_min", e.get("reps"))
+            reps_max = e.get("reps_max", e.get("reps"))
+            reps = f"{reps_min}" if reps_min == reps_max else f"{reps_min}-{reps_max}"
+            weight = f" @ {e['target_weight']:g} кг" if e.get("target_weight") else ""
+            text += f"  • {e['name']}: {e['sets']}x{reps}{weight}{flag}\n"
     await message.answer(text, reply_markup=kb.confirm_import_kb)
 
 
@@ -168,7 +172,19 @@ async def confirm_import(callback: CallbackQuery, state: FSMContext) -> None:
     for i, day in enumerate(parsed["days"], start=1):
         day_id = await db.add_day(program_id, day["name"], i, day.get("focus", ""))
         for j, e in enumerate(day["exercises"], start=1):
-            await db.add_day_exercise(day_id, None, e["name"], e["sets"],
-                                      e["reps"], e["reps"], e.get("rest", 90), j, False)
+            name = e["name"]
+            reps_min = int(e.get("reps_min", e.get("reps", 8)))
+            reps_max = int(e.get("reps_max", e.get("reps", reps_min)))
+            weight = e.get("target_weight")
+            weight = float(weight) if isinstance(weight, (int, float)) and weight > 0 else None
+            catalog = await db.find_exercise(name)
+            await db.add_day_exercise(
+                day_id,
+                catalog["id"] if catalog else None,
+                None if catalog else name,
+                int(e.get("sets", 3)), reps_min, reps_max,
+                int(e.get("rest", 90)), j,
+                bool(catalog["is_compound"]) if catalog else False,
+                weight)
     await callback.message.answer("✅ Программа импортирована и стала текущей.")
     await callback.answer()
