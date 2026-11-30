@@ -33,6 +33,7 @@ WEEKLY_SETS = {
 STEP_UPPER = 2.5
 STEP_LOWER = 5.0
 LOWER_GROUPS = {"ноги", "задняя поверхность", "икры"}
+MAIN_LIFTS = {"Приседания со штангой", "Жим лёжа", "Становая тяга"}
 
 
 def estimate_1rm(weight: float, reps: int) -> float:
@@ -74,30 +75,46 @@ def build_prescription(user: dict[str, Any], history: list[dict[str, Any]],
     reps_min, reps_max = REPS.get(goal, (8, 12))
     out: list[dict[str, Any]] = []
     for h in history:
-        # база — лучший e1RM за последние 6 месяцев, а не последняя (возможно, лёгкая) сессия
-        e1rm = h.get("recent_e1rm")
-        if not e1rm:
-            base_w = h.get("best_weight") or 0
-            base_r = max(1, min(30, int(h.get("best_reps") or 5)))
-            if base_w <= 0:
+        is_main = h["name"] in MAIN_LIFTS
+        if is_main:
+            # 1ПМ считается только для приседа, жима и становой:
+            # берём максимум из обновлённого после подходов и лучшего за 6 месяцев
+            candidates = [h.get("tracked_e1rm"), h.get("recent_e1rm")]
+            e1rm = max((float(x) for x in candidates if x), default=None)
+            if not e1rm:
+                base_w = h.get("best_weight") or 0
+                base_r = max(1, min(30, int(h.get("best_reps") or 5)))
+                if base_w <= 0:
+                    continue
+                e1rm = estimate_1rm(float(base_w), base_r)
+            e1rm = float(e1rm)
+            target = round_plate(e1rm * pct)
+            if (h.get("last_reps") or 0) >= reps_max and target > 0:
+                info = catalog.get(h["name"], {})
+                lower = (info.get("muscle_group") in LOWER_GROUPS) and bool(info.get("is_compound"))
+                target += STEP_LOWER if lower else STEP_UPPER
+            out.append({
+                "exercise": h["name"],
+                "e1rm": round(e1rm, 1),
+                "target_weight": round_plate(target),
+                "reps_min": reps_min,
+                "reps_max": reps_max,
+            })
+        else:
+            # для остальных — только рабочий вес
+            working = h.get("last_weight") or 0
+            if working <= 0:
+                working = h.get("tracked_working") or h.get("best_weight") or 0
+            if working <= 0:
                 continue
-            e1rm = estimate_1rm(float(base_w), base_r)
-        e1rm = float(e1rm)
-        target = round_plate(e1rm * pct)
-        # прогрессия: если прошлая сессия закрыта на верхней границе повторов
-        if (h.get("last_reps") or 0) >= reps_max and target > 0:
-            info = catalog.get(h["name"], {})
-            lower = (info.get("muscle_group") in LOWER_GROUPS) and bool(info.get("is_compound"))
-            target += STEP_LOWER if lower else STEP_UPPER
-        out.append({
-            "exercise": h["name"],
-            "e1rm": round(e1rm, 1),
-            "target_weight": round_plate(target),
-            "reps_min": reps_min,
-            "reps_max": reps_max,
-        })
-    # самые «тяжёлые» упражнения — первыми, чтобы попали в промпт при обрезке
-    out.sort(key=lambda x: -x["e1rm"])
+            out.append({
+                "exercise": h["name"],
+                "e1rm": None,
+                "target_weight": round_plate(float(working)),
+                "reps_min": reps_min,
+                "reps_max": reps_max,
+            })
+    out.sort(key=lambda x: -x["target_weight"])
     return out
 
 

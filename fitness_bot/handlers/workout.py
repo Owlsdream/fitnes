@@ -11,6 +11,7 @@ import database as db
 from states import Workout
 from services.progression import suggest_weight
 from services.program_builder import schedule_program
+from services.load_cascade import MAIN_LIFTS
 
 router = Router()
 
@@ -120,6 +121,10 @@ async def _show_current_ex_message(msg: Message, user_id: int, state: FSMContext
     progress = ""
     if last:
         progress = f"\n⬆️ Прошлый результат: {last['weight_kg']} кг × {last['reps']}"
+    if name in MAIN_LIFTS:
+        mx = await db.get_exercise_max(user_id, name)
+        if mx and mx.get("e1rm"):
+            progress += f"\n🏆 1ПМ (расчёт): {mx['e1rm']:.1f} кг"
     await msg.answer(
         f"🎯 {name}\n"
         f"Цель: {ex['sets']} подходов × {ex['reps_min']}-{ex['reps_max']} повторов\n"
@@ -160,6 +165,8 @@ async def log_set(message: Message, state: FSMContext) -> None:
     name = ex["real_name"] or ex["custom_name"]
 
     await db.log_set(data["workout_id"], ex["id"], name, data["set_index"] + 1, weight, reps)
+    is_main = name in MAIN_LIFTS
+    await db.update_exercise_max(message.from_user.id, name, weight, reps, is_main)
     tonnage = data.get("tonnage", 0.0) + weight * reps
     set_index = data["set_index"] + 1
 
@@ -169,8 +176,13 @@ async def log_set(message: Message, state: FSMContext) -> None:
         await _show_current_exercise(message, message.from_user.id, state)
     else:
         await state.update_data(set_index=set_index, tonnage=tonnage)
-        await message.answer(f"✅ Записано: {weight} кг × {reps}. "
-                             f"Тоннаж: {tonnage:.0f} кг. Следующий подход:")
+        text = (f"✅ Записано: {weight} кг × {reps}. "
+                f"Тоннаж: {tonnage:.0f} кг.")
+        if is_main:
+            mx = await db.get_exercise_max(message.from_user.id, name)
+            if mx and mx.get("e1rm"):
+                text += f"\n📈 1ПМ ≈ {mx['e1rm']:.1f} кг"
+        await message.answer(text + " Следующий подход:")
         await _show_current_exercise(message, message.from_user.id, state)
 
 

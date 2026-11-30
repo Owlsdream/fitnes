@@ -162,6 +162,17 @@ CREATE TABLE IF NOT EXISTS program_goals (
     created_at   TEXT DEFAULT (datetime('now')),
     UNIQUE(program_id, exercise)
 );
+
+-- Личные максимумы: 1ПМ считается только для приседа/жима/становой,
+-- для остальных упражнений хранится рабочий вес
+CREATE TABLE IF NOT EXISTS exercise_maxes (
+    user_id        INTEGER NOT NULL,
+    exercise       TEXT NOT NULL,
+    e1rm           REAL,
+    working_weight REAL,
+    updated_at     TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, exercise)
+);
 """
 
 
@@ -527,18 +538,68 @@ async def exercise_progress(user_id: int, limit: int = 60) -> list[dict[str, Any
                    FROM sets s JOIN workouts w ON w.id = s.workout_id
                    WHERE w.user_id=? AND s.skipped=0
                )
-               SELECT name,
-                      MAX(weight_kg) AS best_weight,
-                      MAX(CASE WHEN rn_best=1 THEN reps END) AS best_reps,
-                      MAX(CASE WHEN rn_last=1 THEN weight_kg END) AS last_weight,
-                      MAX(CASE WHEN rn_last=1 THEN reps END) AS last_reps,
-                      MAX(CASE WHEN done_at >= date('now','-180 day')
-                               THEN weight_kg*(1.0+reps/30.0) END) AS recent_e1rm,
+               SELECT ranked.name,
+                      MAX(ranked.weight_kg) AS best_weight,
+                      MAX(CASE WHEN ranked.rn_best=1 THEN ranked.reps END) AS best_reps,
+                      MAX(CASE WHEN ranked.rn_last=1 THEN ranked.weight_kg END) AS last_weight,
+                      MAX(CASE WHEN ranked.rn_last=1 THEN ranked.reps END) AS last_reps,
+                      MAX(CASE WHEN ranked.done_at >= date('now','-180 day')
+                               THEN ranked.weight_kg*(1.0+ranked.reps/30.0) END) AS recent_e1rm,
+                      MAX(m.e1rm) AS tracked_e1rm,
+                      MAX(m.working_weight) AS tracked_working,
                       COUNT(*) AS sets,
-                      MAX(done_at) AS last_date
-               FROM ranked GROUP BY name
+                      MAX(ranked.done_at) AS last_date
+               FROM ranked
+               LEFT JOIN exercise_maxes m ON m.user_id=? AND m.exercise=ranked.name
+               GROUP BY ranked.name
                ORDER BY last_date DESC LIMIT ?""",
-            (user_id, limit))
+            (user_id, user_id, limit))
+        return [dict(r) for r in await cur.fetchall()]
+
+
+# ---------- Личные максимумы ----------
+async def update_exercise_max(user_id: int, exercise: str, weight_kg: float, reps: int,
+                              is_main: bool) -> None:
+    """Обновляет 1ПМ (только для основных движений) и рабочий вес после подхода."""
+    e1rm = None
+    if is_main and weight_kg and reps:
+        e1rm = float(weight_kg) * (1 + reps / 30)
+    working = weight_kg if weight_kg and weight_kg > 0 else None
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """INSERT INTO exercise_maxes (user_id, exercise, e1rm, working_weight)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(user_id, exercise) DO UPDATE SET
+                 e1rm = CASE
+                   WHEN excluded.e1rm IS NOT NULL
+                    AND (exercise_maxes.e1rm IS NULL OR excluded.e1rm > exercise_maxes.e1rm)
+                   THEN excluded.e1rm ELSE exercise_maxes.e1rm END,
+                 working_weight = CASE
+                   WHEN excluded.working_weight IS NOT NULL
+                    AND (exercise_maxes.working_weight IS NULL
+                         OR excluded.working_weight > exercise_maxes.working_weight)
+                   THEN excluded.working_weight ELSE exercise_maxes.working_weight END,
+                 updated_at = datetime('now')""",
+            (user_id, exercise, e1rm, working))
+        await db.commit()
+
+
+async def get_exercise_max(user_id: int, exercise: str) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM exercise_maxes WHERE user_id=? AND exercise=?",
+            (user_id, exercise))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def get_exercise_maxes(user_id: int) -> list[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM exercise_maxes WHERE user_id=? ORDER BY updated_at DESC",
+            (user_id,))
         return [dict(r) for r in await cur.fetchall()]
 
 
