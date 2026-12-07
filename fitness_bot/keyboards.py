@@ -6,7 +6,8 @@ main_menu = InlineKeyboardMarkup(inline_keyboard=[
      InlineKeyboardButton(text="▶️ Начать тренировку", callback_data="menu:start")],
     [InlineKeyboardButton(text="📊 Статистика", callback_data="menu:stats"),
      InlineKeyboardButton(text="⚙️ Профиль", callback_data="menu:profile")],
-    [InlineKeyboardButton(text="🗓 План недели", callback_data="menu:plan")],
+    [InlineKeyboardButton(text="🗓 План недели", callback_data="menu:plan"),
+     InlineKeyboardButton(text="✍️ Замечание", callback_data="menu:feedback")],
 ])
 
 

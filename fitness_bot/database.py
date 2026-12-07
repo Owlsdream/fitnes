@@ -173,6 +173,16 @@ CREATE TABLE IF NOT EXISTS exercise_maxes (
     updated_at     TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (user_id, exercise)
 );
+
+-- Замечания и идеи из бота (для доработки)
+CREATE TABLE IF NOT EXISTS feedback (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    text       TEXT NOT NULL,
+    context    TEXT,
+    status     TEXT NOT NULL DEFAULT 'new',   -- new | done
+    created_at TEXT DEFAULT (datetime('now'))
+);
 """
 
 
@@ -610,6 +620,36 @@ async def find_exercise(name: str) -> Optional[dict[str, Any]]:
         cur = await db.execute("SELECT * FROM exercises WHERE name=?", (name,))
         row = await cur.fetchone()
         return dict(row) if row else None
+
+
+# ---------- Замечания из бота ----------
+async def add_feedback(user_id: int, text: str, context: str | None = None) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "INSERT INTO feedback (user_id, text, context) VALUES (?, ?, ?)",
+            (user_id, text, context))
+        await db.commit()
+        return int(cur.lastrowid)
+
+
+async def get_feedback(limit: int = 50, status: str | None = None) -> list[dict[str, Any]]:
+    sql = "SELECT * FROM feedback"
+    params: list[Any] = []
+    if status:
+        sql += " WHERE status=?"
+        params.append(status)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(sql, tuple(params))
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def mark_feedback_done(feedback_id: int) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE feedback SET status='done' WHERE id=?", (feedback_id,))
+        await db.commit()
 
 
 # ---------- Цели программы на 2 месяца ----------

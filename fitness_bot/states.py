@@ -26,3 +26,7 @@ class Import(StatesGroup):
 
 class AI(StatesGroup):
     waiting = State()
+
+
+class Feedback(StatesGroup):
+    waiting = State()        # ждём текст замечания
