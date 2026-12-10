@@ -28,6 +28,8 @@ async def main() -> None:
         print(f"#{args.done} помечено как done")
 
     status = None if args.all else "new"
+    counts = await db.feedback_counts()
+    print(f"Всего: {counts['total']} | новых: {counts['new']} | обработано: {counts['done']}\n")
     rows = await db.get_feedback(limit=args.limit, status=status)
     if not rows:
         print("Замечаний нет.")

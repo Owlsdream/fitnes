@@ -1,5 +1,5 @@
 # handlers/workout.py — пошаговое проведение тренировки (Этап 4)
-from datetime import datetime
+from datetime import date, datetime
 import aiosqlite
 from aiogram import Router, F
 from aiogram.filters import Command
@@ -95,12 +95,14 @@ async def skip_scheduled(callback: CallbackQuery, state: FSMContext) -> None:
     if not sched or sched["user_id"] != callback.from_user.id or sched["status"] != "pending":
         await callback.answer("Эта тренировка уже неактуальна.", show_alert=True)
         return
-    new_date = await db.reschedule_scheduled(scheduled_id)
-    if new_date:
-        await callback.message.edit_text(
-            f"⏭ Перенесено на {_fmt_date(new_date)}: {sched['day_name']}")
-    else:
-        await callback.message.edit_text("⏭ Не удалось перенести тренировку.")
+    # сдвигаем не одну тренировку, а весь оставшийся план
+    planned = date.fromisoformat(sched["planned_date"])
+    days = 1
+    if planned <= date.today():
+        days = (date.today() - planned).days + 1
+    moved = await db.shift_pending_from(callback.from_user.id, sched["planned_date"], days)
+    await callback.message.edit_text(
+        f"⏭ План сдвинут на {days} дн. вперёд ({moved} тренировок).")
     await begin_workout(callback.message, callback.from_user.id, state)
     await callback.answer()
 

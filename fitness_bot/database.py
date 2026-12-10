@@ -519,6 +519,36 @@ async def reschedule_scheduled(scheduled_id: int) -> Optional[str]:
         return new_date.isoformat()
 
 
+async def shift_pending_from(user_id: int, from_date: str, days: int) -> int:
+    """Сдвигает все непройденные тренировки начиная с даты на `days` дней вперёд."""
+    if days <= 0:
+        return 0
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "UPDATE scheduled_workouts SET planned_date=date(planned_date,'+1000 day') "
+            "WHERE user_id=? AND status='pending' AND planned_date>=?",
+            (user_id, from_date))
+        moved = cur.rowcount
+        if moved:
+            await db.execute(
+                "UPDATE scheduled_workouts SET planned_date=date(planned_date, ?) "
+                "WHERE user_id=? AND status='pending' AND planned_date>=date(?, '+1000 day')",
+                (f'-{1000 - days} day', user_id, from_date))
+        await db.commit()
+        return moved
+
+
+async def feedback_counts() -> dict[str, int]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT status, COUNT(*) FROM feedback GROUP BY status")
+        rows = await cur.fetchall()
+    counts = {status: n for status, n in rows}
+    counts["total"] = sum(counts.values())
+    counts.setdefault("new", 0)
+    counts.setdefault("done", 0)
+    return counts
+
+
 async def count_scheduled(user_id: int) -> dict[str, int]:
     """Счётчики по статусам: pending / done / skipped."""
     async with aiosqlite.connect(DB_PATH) as db:
