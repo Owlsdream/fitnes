@@ -15,7 +15,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# база и книги монтируются томами, см. docker-compose.yml
-VOLUME ["/app/data"]
-
+# /app/data НЕ объявляем томом: книги монтируются подкаталогами в docker-compose.yml,
+# иначе anonymous volume перекрывает код/справочники из образа
 CMD ["python", "-u", "bot.py"]
