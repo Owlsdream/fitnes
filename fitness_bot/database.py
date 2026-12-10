@@ -493,6 +493,32 @@ async def complete_scheduled(scheduled_id: int, workout_id: int | None = None,
         await db.commit()
 
 
+async def reschedule_scheduled(scheduled_id: int) -> Optional[str]:
+    """Переносит тренировку на следующий свободный день вместо удаления."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT user_id, planned_date FROM scheduled_workouts WHERE id=?",
+            (scheduled_id,))
+        row = await cur.fetchone()
+        if not row:
+            return None
+        current = date.fromisoformat(row["planned_date"])
+        start = max(current, date.today())
+        cur = await db.execute(
+            "SELECT planned_date FROM scheduled_workouts WHERE user_id=?",
+            (row["user_id"],))
+        existing = {r[0] for r in await cur.fetchall()}
+        new_date = start + timedelta(days=1)
+        while new_date.isoformat() in existing:
+            new_date += timedelta(days=1)
+        await db.execute(
+            "UPDATE scheduled_workouts SET planned_date=?, status='pending' WHERE id=?",
+            (new_date.isoformat(), scheduled_id))
+        await db.commit()
+        return new_date.isoformat()
+
+
 async def count_scheduled(user_id: int) -> dict[str, int]:
     """Счётчики по статусам: pending / done / skipped."""
     async with aiosqlite.connect(DB_PATH) as db:
