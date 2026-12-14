@@ -69,3 +69,18 @@ confirm_rebuild_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="✅ Да, пересобрать", callback_data="prog:new_yes")],
     [InlineKeyboardButton(text="Отмена", callback_data="menu:program")],
 ])
+
+
+def feedback_review_kb(feedback_id: int, status: str) -> InlineKeyboardMarkup | None:
+    """Кнопки модерации замечания для админа."""
+    if status == "new":
+        rows = [[
+            InlineKeyboardButton(text="✅ Принять", callback_data=f"fb:ok:{feedback_id}"),
+            InlineKeyboardButton(text="❌ Отклонить", callback_data=f"fb:no:{feedback_id}"),
+        ]]
+    elif status == "approved":
+        rows = [[InlineKeyboardButton(text="✅ Выполнено",
+                                      callback_data=f"fb:done:{feedback_id}")]]
+    else:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=rows)

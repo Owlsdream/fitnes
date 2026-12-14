@@ -544,8 +544,8 @@ async def feedback_counts() -> dict[str, int]:
         rows = await cur.fetchall()
     counts = {status: n for status, n in rows}
     counts["total"] = sum(counts.values())
-    counts.setdefault("new", 0)
-    counts.setdefault("done", 0)
+    for key in ("new", "approved", "rejected", "done"):
+        counts.setdefault(key, 0)
     return counts
 
 
@@ -679,13 +679,28 @@ async def find_exercise(name: str) -> Optional[dict[str, Any]]:
 
 
 # ---------- Замечания из бота ----------
-async def add_feedback(user_id: int, text: str, context: str | None = None) -> int:
+async def add_feedback(user_id: int, text: str, context: str | None = None,
+                       status: str = "new") -> int:
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "INSERT INTO feedback (user_id, text, context) VALUES (?, ?, ?)",
-            (user_id, text, context))
+            "INSERT INTO feedback (user_id, text, context, status) VALUES (?, ?, ?, ?)",
+            (user_id, text, context, status))
         await db.commit()
         return int(cur.lastrowid)
+
+
+async def get_feedback_by_id(feedback_id: int) -> Optional[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM feedback WHERE id=?", (feedback_id,))
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def set_feedback_status(feedback_id: int, status: str) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE feedback SET status=? WHERE id=?", (status, feedback_id))
+        await db.commit()
 
 
 async def get_feedback(limit: int = 50, status: str | None = None) -> list[dict[str, Any]]:

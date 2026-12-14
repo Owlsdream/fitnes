@@ -77,6 +77,7 @@ async def main() -> None:
         BotCommand(command="/workout", description="Начать тренировку"),
         BotCommand(command="/plan", description="План недели и ближайшего дня"),
         BotCommand(command="/feedback", description="Оставить замечание"),
+        BotCommand(command="/remarks", description="Замечания (админ)"),
         BotCommand(command="/import", description="Импортировать программу"),
         BotCommand(command="/ai", description="ИИ-разбор прогресса"),
     ])

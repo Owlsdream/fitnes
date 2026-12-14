@@ -43,3 +43,7 @@ DB_PATH: str = os.getenv("DB_PATH", "fitness.db")
 # Опциональный белый список Telegram ID (через запятую). Пусто = доступ открыт всем.
 _allowed = os.getenv("ALLOWED_USER_IDS", "")
 ALLOWED_USER_IDS: set[int] = {int(x) for x in _allowed.split(",") if x.strip().isdigit()}
+
+# Админы: видят замечания и подтверждают изменения
+_admin = os.getenv("ADMIN_IDS", "")
+ADMIN_IDS: set[int] = {int(x) for x in _admin.split(",") if x.strip().isdigit()}
