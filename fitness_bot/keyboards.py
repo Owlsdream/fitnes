@@ -8,6 +8,7 @@ main_menu = InlineKeyboardMarkup(inline_keyboard=[
      InlineKeyboardButton(text="⚙️ Профиль", callback_data="menu:profile")],
     [InlineKeyboardButton(text="🗓 План недели", callback_data="menu:plan"),
      InlineKeyboardButton(text="✍️ Замечание", callback_data="menu:feedback")],
+    [InlineKeyboardButton(text="🏋️ Свободная тренировка", callback_data="menu:free")],
 ])
 
 
@@ -83,4 +84,27 @@ def feedback_review_kb(feedback_id: int, status: str) -> InlineKeyboardMarkup | 
                                       callback_data=f"fb:done:{feedback_id}")]]
     else:
         return None
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def free_workout_kb(exercises: list[dict], selected: set[int]) -> InlineKeyboardMarkup:
+    """Мультивыбор упражнений из справочника для свободной тренировки."""
+    ordered = sorted(exercises, key=lambda e: (e.get("muscle_group") or "", e["name"]))
+    rows: list[list[InlineKeyboardButton]] = []
+    row: list[InlineKeyboardButton] = []
+    for ex in ordered:
+        mark = "✅ " if ex["id"] in selected else ""
+        row.append(InlineKeyboardButton(
+            text=f"{mark}{ex['name']}",
+            callback_data=f"free:t:{ex['id']}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([
+        InlineKeyboardButton(text=f"▶️ Начать ({len(selected)})", callback_data="free:start"),
+        InlineKeyboardButton(text="🧹 Сбросить", callback_data="free:reset"),
+    ])
+    rows.append([InlineKeyboardButton(text="Отмена", callback_data="free:cancel")])
     return InlineKeyboardMarkup(inline_keyboard=rows)

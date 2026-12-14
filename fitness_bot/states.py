@@ -30,3 +30,7 @@ class AI(StatesGroup):
 
 class Feedback(StatesGroup):
     waiting = State()        # ждём текст замечания
+
+
+class FreeWorkout(StatesGroup):
+    selecting = State()      # выбор упражнений для свободной тренировки

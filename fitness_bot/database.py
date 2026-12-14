@@ -238,12 +238,14 @@ async def set_current_program_none(user_id: int) -> None:
         await db.commit()
 
 
-async def create_program(user_id: int, name: str, source: str = "generated") -> int:
+async def create_program(user_id: int, name: str, source: str = "generated",
+                         is_current: bool = True) -> int:
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("UPDATE programs SET is_current=0 WHERE user_id=?", (user_id,))
+        if is_current:
+            await db.execute("UPDATE programs SET is_current=0 WHERE user_id=?", (user_id,))
         cur = await db.execute(
-            "INSERT INTO programs (user_id, name, source, is_current) VALUES (?, ?, ?, 1)",
-            (user_id, name, source),
+            "INSERT INTO programs (user_id, name, source, is_current) VALUES (?, ?, ?, ?)",
+            (user_id, name, source, 1 if is_current else 0),
         )
         await db.commit()
         return cur.lastrowid

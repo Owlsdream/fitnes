@@ -8,9 +8,9 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 
 import keyboards as kb
 import database as db
-from states import Workout
+from states import Workout, FreeWorkout
 from services.progression import suggest_weight
-from services.program_builder import schedule_program
+from services.program_builder import schedule_program, load_exercise_pool
 from services.load_cascade import MAIN_LIFTS
 
 router = Router()
@@ -27,7 +27,7 @@ async def begin_workout(message: Message, user_id: int, state: FSMContext) -> No
     """Показывает ближайшую непройденную тренировку из плана на месяц."""
     program = await db.get_current_program(user_id)
     if not program:
-        await message.answer("Сначала пройди /start и получи программу.")
+        await show_free_picker(message, user_id, state)
         return
 
     # программы, созданные до появления календаря, получают план автоматически
@@ -61,6 +61,89 @@ async def begin_workout(message: Message, user_id: int, state: FSMContext) -> No
 @router.message(Command("workout"))
 async def cmd_workout(message: Message, state: FSMContext) -> None:
     await begin_workout(message, message.from_user.id, state)
+
+
+# ---------- свободная тренировка (без программы) ----------
+FREE_TEXT = ("🏋️ Свободная тренировка\nВыбери упражнения из списка и нажми «Начать».\n"
+             "Подходы/повторы подставятся автоматически, вес — из твоей истории.")
+
+
+async def show_free_picker(message: Message, user_id: int, state: FSMContext) -> None:
+    exercises = await load_exercise_pool()
+    await state.set_state(FreeWorkout.selecting)
+    await state.update_data(free_selected=[])
+    await message.answer(FREE_TEXT, reply_markup=kb.free_workout_kb(exercises, set()))
+
+
+@router.callback_query(F.data == "menu:free")
+async def free_menu(callback: CallbackQuery, state: FSMContext) -> None:
+    await show_free_picker(callback.message, callback.from_user.id, state)
+    await callback.answer()
+
+
+@router.callback_query(FreeWorkout.selecting, F.data.startswith("free:t:"))
+async def free_toggle(callback: CallbackQuery, state: FSMContext) -> None:
+    exercise_id = int(callback.data.split(":")[2])
+    data = await state.get_data()
+    selected = set(data.get("free_selected") or [])
+    selected.symmetric_difference_update({exercise_id})
+    await state.update_data(free_selected=sorted(selected))
+    exercises = await load_exercise_pool()
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=kb.free_workout_kb(exercises, selected))
+    except Exception:
+        pass
+    await callback.answer()
+
+
+@router.callback_query(FreeWorkout.selecting, F.data == "free:reset")
+async def free_reset(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.update_data(free_selected=[])
+    exercises = await load_exercise_pool()
+    await callback.message.edit_reply_markup(reply_markup=kb.free_workout_kb(exercises, set()))
+    await callback.answer("Сброшено")
+
+
+@router.callback_query(FreeWorkout.selecting, F.data == "free:cancel")
+async def free_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.message.edit_text("Отменено.", reply_markup=kb.main_menu)
+    await callback.answer()
+
+
+@router.callback_query(FreeWorkout.selecting, F.data == "free:start")
+async def free_start(callback: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    selected_ids = [int(x) for x in (data.get("free_selected") or [])]
+    if not selected_ids:
+        await callback.answer("Выбери хотя бы одно упражнение.", show_alert=True)
+        return
+
+    exercises = await load_exercise_pool()
+    by_id = {e["id"]: e for e in exercises}
+    chosen = [by_id[i] for i in selected_ids if i in by_id]
+    user_id = callback.from_user.id
+
+    program_id = await db.create_program(user_id, "Свободная тренировка",
+                                         source="free", is_current=False)
+    day_id = await db.add_day(program_id, f"Свободная · {date.today().strftime('%d.%m')}",
+                              1, "Свободный выбор")
+    maxes = {m["exercise"]: m for m in await db.get_exercise_maxes(user_id)}
+    for idx, ex in enumerate(chosen, start=1):
+        compound = bool(ex["is_compound"])
+        weight = (maxes.get(ex["name"]) or {}).get("working_weight")
+        await db.add_day_exercise(
+            day_id, ex["id"], None, 4 if compound else 3, 8, 12,
+            120 if compound else 90, idx, compound, weight)
+
+    workout_id = await db.start_workout(user_id, program_id, day_id)
+    await state.set_state(Workout.logging)
+    await state.update_data(workout_id=workout_id, day_id=day_id, started_at=datetime.now(),
+                            tonnage=0.0, ex_index=0, set_index=0)
+    await callback.message.edit_text(f"🏋️ Свободная тренировка начата ({len(chosen)} упр.)")
+    await _show_current_exercise(callback.message, user_id, state)
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("wk:start:"))
@@ -267,16 +350,21 @@ async def finish_with_rpe(callback: CallbackQuery, state: FSMContext) -> None:
             delta = (tonnage - prev) / prev * 100
             delta_txt = f"\n📈 Изменение к прошлой тренировке: {delta:+.1f}%"
     pr = await _personal_record(callback.from_user.id, data)
-    counts = await db.count_scheduled(callback.from_user.id)
-    pending = counts.get("pending", 0)
-    tail = (f"\n\n📅 Осталось тренировок в плане: {pending}" if pending
-            else "\n\n🎉 План месяца закрыт! Можно сгенерировать новый.")
+    if data.get("scheduled_id"):
+        counts = await db.count_scheduled(callback.from_user.id)
+        pending = counts.get("pending", 0)
+        tail = (f"\n\n📅 Осталось тренировок в плане: {pending}" if pending
+                else "\n\n🎉 План месяца закрыт! Можно сгенерировать новый.")
+        markup = kb.new_month_kb if pending == 0 else kb.main_menu
+    else:
+        tail = "\n\n💾 Свободная тренировка сохранена."
+        markup = kb.main_menu
     await callback.message.edit_text(
         f"🏁 Тренировка завершена!\n"
         f"⏱ Длительность: {duration} мин\n"
         f"🏋️ Общий тоннаж: {tonnage:.0f} кг{delta_txt}\n"
         f"💭 RPE: {rpe}/10\n{pr}{tail}",
-        reply_markup=kb.new_month_kb if pending == 0 else kb.main_menu,
+        reply_markup=markup,
     )
     await callback.answer()
 
