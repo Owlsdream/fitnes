@@ -325,6 +325,23 @@ async def start_workout(user_id: int, program_id: int | None, day_id: int | None
         return cur.lastrowid
 
 
+async def get_unfinished_workouts(user_id: int) -> list[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM workouts WHERE user_id=? AND finished_at IS NULL "
+            "ORDER BY id DESC", (user_id,))
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def get_workout_sets(workout_id: int) -> list[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM sets WHERE workout_id=? ORDER BY id", (workout_id,))
+        return [dict(r) for r in await cur.fetchall()]
+
+
 async def log_set(workout_id: int, day_exercise_id: int | None, exercise_name: str,
                   set_number: int, weight_kg: float, reps: int, skipped: bool = False) -> None:
     async with aiosqlite.connect(DB_PATH) as db:

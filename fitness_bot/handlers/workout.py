@@ -25,6 +25,32 @@ def _fmt_date(iso: str) -> str:
 
 async def begin_workout(message: Message, user_id: int, state: FSMContext) -> None:
     """Показывает ближайшую непройденную тренировку из плана на месяц."""
+    # восстановление после перезапуска бота: свежие незавершённые продолжаем,
+    # старые (больше суток) закрываем, чтобы они не блокировали план
+    unfinished = await db.get_unfinished_workouts(user_id)
+    if unfinished:
+        recent, closed = [], 0
+        now = datetime.now()
+        for w in unfinished:
+            started = datetime.fromisoformat(w["started_at"])
+            if (now - started).total_seconds() <= 24 * 3600 and w.get("day_id"):
+                recent.append(w)
+                continue
+            sets = await db.get_workout_sets(w["id"])
+            tonnage = sum((s["weight_kg"] or 0) * (s["reps"] or 0)
+                          for s in sets if not s["skipped"])
+            last = max((s["done_at"] for s in sets if s["done_at"]), default=None)
+            duration = 0
+            if last:
+                duration = max(1, int((datetime.fromisoformat(last) - started).total_seconds() // 60))
+            await db.finish_workout(w["id"], duration, tonnage, None)
+            closed += 1
+        if recent:
+            await _resume_workout(message, user_id, state, recent[0])
+            return
+        if closed:
+            await message.answer(f"🧹 Закрыл старых незавершённых тренировок: {closed}.")
+
     program = await db.get_current_program(user_id)
     if not program:
         await show_free_picker(message, user_id, state)
@@ -144,6 +170,37 @@ async def free_start(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.message.edit_text(f"🏋️ Свободная тренировка начата ({len(chosen)} упр.)")
     await _show_current_exercise(callback.message, user_id, state)
     await callback.answer()
+
+
+async def _resume_workout(message: Message, user_id: int, state: FSMContext,
+                          workout: dict) -> None:
+    """Восстанавливает FSM тренировки по журналу подходов (после перезапуска бота)."""
+    day_id = workout["day_id"]
+    exercises = await db.get_day_exercises(day_id)
+    sets = await db.get_workout_sets(workout["id"])
+
+    ex_index, set_index = len(exercises), 0
+    for i, ex in enumerate(exercises):
+        name = ex["real_name"] or ex["custom_name"]
+        rows = [s for s in sets if s["exercise_name"] == name]
+        if any(s["skipped"] for s in rows):
+            continue
+        done = [s for s in rows if (s["set_number"] or 0) > 0 and not s["skipped"]]
+        if len(done) < (ex["sets"] or 0):
+            ex_index, set_index = i, len(done)
+            break
+
+    tonnage = sum((s["weight_kg"] or 0) * (s["reps"] or 0)
+                  for s in sets if not s["skipped"])
+    await state.set_state(Workout.logging)
+    await state.update_data(
+        workout_id=workout["id"], day_id=day_id, started_at=workout["started_at"],
+        tonnage=tonnage, ex_index=ex_index, set_index=set_index)
+    await message.answer("▶️ Продолжаем незавершённую тренировку.")
+    if ex_index >= len(exercises):
+        await _finish_prompt(message, state)
+    else:
+        await _show_current_exercise(message, user_id, state)
 
 
 @router.callback_query(F.data.startswith("wk:start:"))
@@ -387,3 +444,13 @@ async def _personal_record(user_id: int, data: dict) -> str:
             if row and row[0] is not None and w > row[0]:
                 out.append(f"🥇 Новый рекорд: {name} {w} кг!")
     return "\n".join(out)
+
+
+@router.callback_query(F.data.startswith("wk:"))
+async def stale_workout_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    """Кнопки старой тренировки после перезапуска бота: восстанавливаем контекст."""
+    if await state.get_state() is None:
+        await callback.answer("Восстанавливаю тренировку…")
+        await begin_workout(callback.message, callback.from_user.id, state)
+    else:
+        await callback.answer()
