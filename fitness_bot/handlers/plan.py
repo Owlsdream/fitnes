@@ -34,7 +34,7 @@ async def show_plans(message: Message, user_id: int) -> None:
         parts.append(day["markdown_text"])
     text = "\n\n".join(parts)
     for i in range(0, len(text), 3800):
-        await message.answer(text[i:i + 3800])
+        await message.answer(text[i:i + 3800], parse_mode=None)
 
 
 @router.message(Command("plan"))

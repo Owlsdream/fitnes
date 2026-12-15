@@ -557,6 +557,34 @@ async def shift_pending_from(user_id: int, from_date: str, days: int) -> int:
         return moved
 
 
+async def skip_scheduled_and_pull(user_id: int, scheduled_id: int) -> tuple[str, int]:
+    """Помечает тренировку пропущенной и подтягивает следующие на её место."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT planned_date FROM scheduled_workouts WHERE id=? AND user_id=?",
+            (scheduled_id, user_id))
+        row = await cur.fetchone()
+        if not row:
+            return "", 0
+        skipped_date = row["planned_date"]
+        await db.execute(
+            "UPDATE scheduled_workouts SET status='skipped' WHERE id=?", (scheduled_id,))
+        cur = await db.execute(
+            "SELECT id, planned_date FROM scheduled_workouts "
+            "WHERE user_id=? AND status='pending' AND planned_date>? "
+            "ORDER BY planned_date, id", (user_id, skipped_date))
+        pending = [dict(r) for r in await cur.fetchall()]
+        prev = skipped_date
+        for p in pending:
+            await db.execute(
+                "UPDATE scheduled_workouts SET planned_date=? WHERE id=?",
+                (prev, p["id"]))
+            prev = p["planned_date"]
+        await db.commit()
+        return skipped_date, len(pending)
+
+
 async def feedback_counts() -> dict[str, int]:
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("SELECT status, COUNT(*) FROM feedback GROUP BY status")

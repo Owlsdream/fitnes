@@ -69,7 +69,8 @@ async def show_program(callback: CallbackQuery) -> None:
         lines.append("\nКалендарь ещё не создан — нажми «▶️ Начать тренировку».")
 
     await callback.message.answer("\n".join(lines),
-                                  reply_markup=kb.new_month_kb if not pending else kb.rebuild_kb)
+                                  reply_markup=kb.new_month_kb if not pending else kb.rebuild_kb,
+                                  parse_mode=None)
     await callback.answer()
 
 
