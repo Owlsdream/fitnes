@@ -282,6 +282,12 @@ async def _generate_local(user: dict[str, Any]) -> str:
 
         # основные движения: по одному разу в неделю, кор — в каждой тренировке
         chosen = _apply_main_lifts(chosen, pool, order - 1, days, limitation)
+        # задняя дельта — обязательно в день жима лёжа
+        if days >= 3 and order == 2:
+            delt = next((e for e in pool if e["name"] == "Разведение гантелей в наклоне"), None)
+            if (delt and _safe_for_limitations(delt, limitation)
+                    and not any(e["name"] == delt["name"] for e in chosen)):
+                chosen.insert(1, delt)
         chosen = _ensure_core(chosen, pool, limitation)
         chosen = _trim_day(chosen, base_count)
 
