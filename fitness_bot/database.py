@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS scheduled_workouts (
     day_id       INTEGER NOT NULL REFERENCES workout_days(id) ON DELETE CASCADE,
     planned_date TEXT NOT NULL,              -- YYYY-MM-DD
     status       TEXT NOT NULL DEFAULT 'pending',  -- pending / done / skipped
+    skipped_on   TEXT,                       -- день, на который тренировка отложена
     workout_id   INTEGER REFERENCES workouts(id),
     created_at   TEXT DEFAULT (datetime('now')),
     UNIQUE(program_id, day_id, planned_date)
@@ -190,6 +191,10 @@ async def init_db() -> None:
     """Создаёт все таблицы при первом запуске."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript(SCHEMA)
+        cur = await db.execute("PRAGMA table_info(scheduled_workouts)")
+        columns = {r[1] for r in await cur.fetchall()}
+        if "skipped_on" not in columns:
+            await db.execute("ALTER TABLE scheduled_workouts ADD COLUMN skipped_on TEXT")
         await db.commit()
 
 
@@ -459,6 +464,14 @@ async def has_schedule(user_id: int) -> bool:
         return await cur.fetchone() is not None
 
 
+async def _reactivate_skipped(db, user_id: int) -> None:
+    """Возвращает в план тренировки, отложенные в предыдущие дни."""
+    await db.execute(
+        "UPDATE scheduled_workouts SET status='pending', skipped_on=NULL "
+        "WHERE user_id=? AND status='skipped' AND skipped_on IS NOT NULL "
+        "AND skipped_on < date('now')", (user_id,))
+
+
 async def get_schedule(user_id: int, status: str | None = None) -> list[dict[str, Any]]:
     """Все запланированные тренировки пользователя с названием дня программы."""
     sql = """SELECT s.*, d.day_name, d.focus, d.day_order
@@ -470,6 +483,8 @@ async def get_schedule(user_id: int, status: str | None = None) -> list[dict[str
         params.append(status)
     sql += " ORDER BY s.planned_date, s.id"
     async with aiosqlite.connect(DB_PATH) as db:
+        await _reactivate_skipped(db, user_id)
+        await db.commit()
         db.row_factory = aiosqlite.Row
         cur = await db.execute(sql, tuple(params))
         return [dict(r) for r in await cur.fetchall()]
@@ -478,6 +493,8 @@ async def get_schedule(user_id: int, status: str | None = None) -> list[dict[str
 async def get_next_scheduled(user_id: int) -> Optional[dict[str, Any]]:
     """Ближайшая непройденная тренировка (просроченные идут первыми)."""
     async with aiosqlite.connect(DB_PATH) as db:
+        await _reactivate_skipped(db, user_id)
+        await db.commit()
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             """SELECT s.*, d.day_name, d.focus, d.day_order, p.name AS program_name
@@ -585,6 +602,33 @@ async def skip_scheduled_and_pull(user_id: int, scheduled_id: int) -> tuple[str,
         return skipped_date, len(pending)
 
 
+async def skip_scheduled_today(user_id: int, scheduled_id: int) -> Optional[str]:
+    """Откладывает тренировку только на сегодня; завтра она снова в плане."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT planned_date FROM scheduled_workouts WHERE id=? AND user_id=?",
+            (scheduled_id, user_id))
+        row = await cur.fetchone()
+        if not row:
+            return None
+        today = date.today()
+        today_iso = today.isoformat()
+        new_date = row["planned_date"]
+        if new_date <= today_iso:
+            new_date = (today + timedelta(days=1)).isoformat()
+        try:
+            await db.execute(
+                "UPDATE scheduled_workouts SET status='skipped', skipped_on=?, planned_date=? "
+                "WHERE id=?", (today_iso, new_date, scheduled_id))
+        except aiosqlite.IntegrityError:
+            await db.execute(
+                "UPDATE scheduled_workouts SET status='skipped', skipped_on=? WHERE id=?",
+                (today_iso, scheduled_id))
+        await db.commit()
+        return new_date
+
+
 async def feedback_counts() -> dict[str, int]:
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("SELECT status, COUNT(*) FROM feedback GROUP BY status")
@@ -599,10 +643,21 @@ async def feedback_counts() -> dict[str, int]:
 async def count_scheduled(user_id: int) -> dict[str, int]:
     """Счётчики по статусам: pending / done / skipped."""
     async with aiosqlite.connect(DB_PATH) as db:
+        await _reactivate_skipped(db, user_id)
+        await db.commit()
         cur = await db.execute(
             "SELECT status, COUNT(*) FROM scheduled_workouts WHERE user_id=? GROUP BY status",
             (user_id,))
-        return {status: n for status, n in await cur.fetchall()}
+        counts = {status: n for status, n in await cur.fetchall()}
+        # отложенные на сегодня остаются в плане и считаются непройденными
+        cur = await db.execute(
+            "SELECT COUNT(*) FROM scheduled_workouts "
+            "WHERE user_id=? AND status='skipped' AND skipped_on=date('now')", (user_id,))
+        skipped_today = (await cur.fetchone())[0]
+        if skipped_today:
+            counts["pending"] = counts.get("pending", 0) + skipped_today
+            counts["skipped"] = max(0, counts.get("skipped", 0) - skipped_today)
+        return counts
 
 
 # ---------- Планы по горизонтам (week / day) ----------

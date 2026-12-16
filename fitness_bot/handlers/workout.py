@@ -235,11 +235,12 @@ async def skip_scheduled(callback: CallbackQuery, state: FSMContext) -> None:
     if not sched or sched["user_id"] != callback.from_user.id or sched["status"] != "pending":
         await callback.answer("Эта тренировка уже неактуальна.", show_alert=True)
         return
-    # пропускаем именно эту тренировку, а следующие подтягиваем на её место
-    _, moved = await db.skip_scheduled_and_pull(callback.from_user.id, scheduled_id)
+    # тренировка откладывается только на сегодня и остаётся в месячном плане
+    new_date = await db.skip_scheduled_today(callback.from_user.id, scheduled_id)
     await callback.message.edit_text(
-        f"⏭ Пропущено: {sched['day_name']} ({_fmt_date(sched['planned_date'])}).\n"
-        f"Остальные тренировки сдвинуты: {moved}.")
+        f"⏭ Сегодня пропущено: {sched['day_name']}.\n"
+        f"Тренировка остаётся в плане и вернётся завтра "
+        f"({_fmt_date(new_date or sched['planned_date'])}).")
     await begin_workout(callback.message, callback.from_user.id, state)
     await callback.answer()
 

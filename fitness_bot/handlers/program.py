@@ -1,5 +1,5 @@
 # handlers/program.py — просмотр программы, план на месяц и импорт через ИИ (Этап 8)
-from datetime import datetime
+from datetime import date, datetime
 
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
@@ -37,7 +37,9 @@ async def show_program(callback: CallbackQuery) -> None:
             await schedule_program(user, program["id"])
             sched = await db.get_schedule(user_id)
     done = [s for s in sched if s["status"] == "done"]
-    pending = [s for s in sched if s["status"] == "pending"]
+    today_iso = date.today().isoformat()
+    pending = [s for s in sched if s["status"] == "pending"
+               or (s["status"] == "skipped" and s.get("skipped_on") == today_iso)]
     goals = await db.get_goals(program["id"])
     block = await db.latest_plan(user_id, "block")
     maxes = {m["exercise"]: m for m in await db.get_exercise_maxes(user_id)}
@@ -57,7 +59,8 @@ async def show_program(callback: CallbackQuery) -> None:
     if pending:
         lines.append("\n🔜 Непройденные тренировки:")
         for s in pending[:10]:
-            lines.append(f"  • {_short_date(s['planned_date'])} — {s['day_name']} ({s['focus']})")
+            mark = " (⏭ сегодня пропущена)" if s["status"] == "skipped" else ""
+            lines.append(f"  • {_short_date(s['planned_date'])} — {s['day_name']} ({s['focus']}){mark}")
         if len(pending) > 10:
             lines.append(f"  … и ещё {len(pending) - 10}")
     if done:
