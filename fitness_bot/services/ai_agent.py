@@ -173,6 +173,8 @@ SELECT_SYSTEM = """Ты — персональный тренер. На вход
 и список разрешённых упражнений для каждого дня. Для каждого дня выбери {per_day}
 упражнений СТРОГО из списка этого дня; названия копируй посимвольно.
 Порядок: сначала многосуставные, затем изоляция. Внутри дня не повторяй упражнения.
+Основные движения (приседания, жим лёжа, становая тяга), планка и разведение гантелей
+в наклоне добавляются автоматически — не включай их в выбор.
 Верни СТРОГО JSON без markdown:
 {"days": [{"name": "День 1", "focus": "Верх тела", "exercises": ["Название", "..."]}]}
 Правила: не добавляй упражнения вне списка дня; учитывай ограничение {limitation};
@@ -293,7 +295,7 @@ async def generate_program_spec(user: dict[str, Any]) -> Optional[dict[str, Any]
     if not AI_API_KEY:
         return None
     limitation = user.get("limitations") or "none"
-    per_day = {"beginner": 5, "intermediate": 6, "advanced": 6}.get(user.get("level"), 5)
+    per_day = {"beginner": 4, "intermediate": 5, "advanced": 6}.get(user.get("level"), 4)
     ctx = await build_program_context(user)
     catalog = {c["name"]: c for c in ctx["catalog"]}
     prescription = {p["exercise"]: p for p in ctx["prescription"]}
@@ -303,11 +305,28 @@ async def generate_program_spec(user: dict[str, Any]) -> Optional[dict[str, Any]
             return True
         return limitation in [x.strip() for x in (c.get("limitation_safe") or "").split(",")]
 
-    plan = _split_for(user)
+    from services.program_builder import MAIN_LIFTS, MAIN_DAY, CORE_NAME, _plan_structure
+    level = user.get("level") or "intermediate"
+    goal = user.get("goal") or "general"
+    days = user.get("days_per_week") or 3
+    zone = user.get("priority_zones") or "any"
+    structure = _plan_structure(level, days)
+    excluded = set(MAIN_LIFTS) | {CORE_NAME, "Разведение гантелей в наклоне"}
+    plan: list[tuple[str, str, list[str]]] = []
     options: list[list[str]] = []
-    for _, _, groups in plan:
-        names = [c["name"] for c in ctx["catalog"] if c["muscle_group"] in groups and is_safe(c)]
+    for order, (day_name, focus, groups) in enumerate(structure, start=1):
+        if days >= 3 and order <= len(MAIN_LIFTS):
+            day_name, focus, groups = MAIN_DAY[MAIN_LIFTS[order - 1]]
+        if zone == "legs":
+            groups = ["ноги", "задняя поверхность"] + groups
+        elif zone == "chest_back":
+            groups = ["грудь", "спина"] + groups
+        elif zone == "arms_shoulders":
+            groups = ["бицепс", "трицепс", "плечи"] + groups
+        names = [c["name"] for c in ctx["catalog"]
+                 if c["muscle_group"] in groups and is_safe(c) and c["name"] not in excluded]
         names.sort(key=lambda n: (not bool(catalog[n]["is_compound"]), n))
+        plan.append((day_name, focus, groups))
         options.append(names[:14])
 
     payload = {
@@ -331,11 +350,6 @@ async def generate_program_spec(user: dict[str, Any]) -> Optional[dict[str, Any]
         return None
 
     llm_days = data.get("days") if isinstance(data.get("days"), list) else []
-    reps_min, reps_max = (int(x) for x in ctx["volume"]["reps"])
-    acc_min, acc_max = {"strength": (8, 12), "gain_muscle": (10, 15),
-                        "lose_weight": (12, 15), "general": (10, 15)}.get(
-                            user.get("goal") or "general", (8, 12))
-    rest = int(sum(ctx["volume"]["rest_seconds"]) / 2)
     picked_total = 0
     clean_days = []
 
@@ -348,30 +362,14 @@ async def generate_program_spec(user: dict[str, Any]) -> Optional[dict[str, Any]
         for name in picks:
             if name in allowed and name not in chosen:
                 chosen.append(name)
-        picked_total += len(chosen)
-        for name in allowed:                     # добиваем день до нормы из разрешённого списка
-            if len(chosen) >= per_day:
-                break
-            if name not in chosen:
-                chosen.append(name)
         chosen = chosen[:per_day]
-
-        exercises = []
-        for name in chosen:
-            c = catalog[name]
-            compound = bool(c["is_compound"])
-            if compound:
-                sets, rmin, rmax, rst = 4, reps_min, reps_max, rest
-            else:
-                # изоляция и кор работают в более высоком диапазоне повторов
-                sets, rmin, rmax, rst = 3, acc_min, acc_max, 60
-            exercises.append({
-                "id": c["id"], "name": name,
-                "sets": sets, "reps_min": rmin, "reps_max": rmax, "rest": rst,
-                "target_weight": prescription.get(name, {}).get("target_weight"),
-                "is_compound": compound,
-            })
-        clean_days.append({"name": day_name[:40], "focus": focus[:40], "exercises": exercises})
+        picked_total += len(chosen)
+        # состав дня, подходы, веса и планка добавляются в program_builder
+        clean_days.append({
+            "name": day_name[:40],
+            "focus": focus[:40],
+            "exercises": [{"name": n} for n in chosen],
+        })
 
     if picked_total < len(plan):
         log.warning("LLM picked only %s exercises — fallback to local generator", picked_total)

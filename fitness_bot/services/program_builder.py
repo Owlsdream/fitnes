@@ -156,10 +156,21 @@ def _plan_structure(level: str, days: int) -> list[tuple[str, str, list[str]]]:
 
 
 async def generate_program(user: dict[str, Any]) -> str:
-    """Старая схема генерации: сплит и подбор упражнений кодом.
+    """Генерация программы: упражнения выбирает LLM, нагрузку считает каскад.
 
-    Отличие — целевые веса считаются по прогрессу (e1RM, последний вес, шаг прогрессии).
+    При недоступности LLM или некорректном ответе — откат на локальную схему.
     """
+    try:
+        from services.ai_agent import generate_program_spec
+        spec = await generate_program_spec(user)
+        if spec and spec.get("days"):
+            llm_days = [[e["name"] for e in d.get("exercises", [])]
+                        for d in spec["days"]]
+            log.info("Using LLM-selected exercises")
+            return await _generate_local(user, llm_days=llm_days)
+        log.warning("LLM program spec is empty — fallback to local generator")
+    except Exception as e:
+        log.warning("LLM program generation failed: %s — fallback to local", e)
     return await _generate_local(user)
 
 
@@ -181,7 +192,8 @@ async def _save_spec(user: dict[str, Any], spec: dict[str, Any], source: str = "
     return f"{head} (уровень: {user['level']}, цель: {user['goal']}):\n\n" + "\n\n".join(lines)
 
 
-async def _generate_local(user: dict[str, Any]) -> str:
+async def _generate_local(user: dict[str, Any],
+                          llm_days: list[list[str]] | None = None) -> str:
     """Создаёт программу в БД по профилю. Возвращает человекочитаемое описание."""
     level = user["level"]
     goal = user["goal"]
@@ -190,6 +202,7 @@ async def _generate_local(user: dict[str, Any]) -> str:
     zone = user.get("priority_zones") or "any"
 
     pool = await load_exercise_pool()
+    by_name = {e["name"]: e for e in pool}
     by_group: dict[str, list[dict]] = {}
     for e in pool:
         by_group.setdefault(e["muscle_group"], []).append(e)
@@ -230,6 +243,7 @@ async def _generate_local(user: dict[str, Any]) -> str:
     rest = REST_BY_GOAL.get(goal, 90)
 
     lines: list[str] = []
+    used_global: set[str] = set()
     for order, (day_name, focus, groups) in enumerate(structure, start=1):
         # первые три дня посвящены основным движениям — название и группы под них
         if days >= 3 and order <= len(MAIN_LIFTS):
@@ -248,16 +262,31 @@ async def _generate_local(user: dict[str, Any]) -> str:
         elif zone == "arms_shoulders":
             groups = ["бицепс", "трицепс", "плечи"] + groups
 
-        # Сначала база по группам: по возможности многосуставные
-        for g in groups:
-            group_pool = by_group.get(g, [])
-            compounds = [e for e in group_pool if e["is_compound"]]
-            ex = _pick(compounds or group_pool, used, limitation)
-            if ex:
-                chosen.append(ex)
-                used.add(ex["name"])
-            if len(chosen) >= base_count:
-                break
+        llm_names = (llm_days[order - 1]
+                     if llm_days and order - 1 < len(llm_days) else []) or []
+        if llm_names:
+            # упражнения выбраны LLM — берём только из групп этого дня и безопасные
+            allowed_names = {e["name"] for e in pool
+                             if e["muscle_group"] in groups
+                             and _safe_for_limitations(e, limitation)}
+            for nm in llm_names:
+                ex = by_name.get(nm)
+                if (ex and nm in allowed_names and nm not in used
+                        and nm not in used_global):
+                    chosen.append(ex)
+                    used.add(nm)
+                    used_global.add(nm)
+        else:
+            # Сначала база по группам: по возможности многосуставные
+            for g in groups:
+                group_pool = by_group.get(g, [])
+                compounds = [e for e in group_pool if e["is_compound"]]
+                ex = _pick(compounds or group_pool, used, limitation)
+                if ex:
+                    chosen.append(ex)
+                    used.add(ex["name"])
+                if len(chosen) >= base_count:
+                    break
         # Добиваем изоляцией, но только из групп этого дня (не тащим махи в день ног)
         filler = [e for e in pool
                   if not e["is_compound"] and e["muscle_group"] in groups]
@@ -290,6 +319,7 @@ async def _generate_local(user: dict[str, Any]) -> str:
                 chosen.insert(1, delt)
         chosen = _ensure_core(chosen, pool, limitation)
         chosen = _trim_day(chosen, base_count)
+        used_global.update(e["name"] for e in chosen if e["name"] != CORE_NAME)
 
         text_parts = []
         for idx, ex in enumerate(chosen, start=1):
